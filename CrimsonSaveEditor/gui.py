@@ -54,11 +54,14 @@ try:
     from parc_inserter3 import insert_item_to_inventory, insert_item_to_store, clone_block_section, insert_items_batch
 except Exception:
     insert_item_to_inventory = insert_item_to_store = clone_block_section = insert_items_batch = None
+try:
+    import live_grant as _live_grant_mod
+except Exception:
+    _live_grant_mod = None
 from app_version import APP_VERSION
 from icon_cache import IconCache, ICON_SIZE
 from localization import tr, set_language, get_language, get_available_languages
-from theme_support import (
-    AppearanceDialog, DARK_COLORS, THEME_PRESETS, get_theme_definition,
+from theme_support import (    AppearanceDialog, DARK_COLORS, THEME_PRESETS, get_theme_definition,
     contrast_text, normalize_custom_colors, resolve_theme_key,
     DEFAULT_POPUP_BRANDING, normalize_popup_branding,
     DEFAULT_STARTUP_SPLASH_TITLE,
@@ -4031,6 +4034,13 @@ class MainWindow(QMainWindow):
         self._experimental_action.triggered.connect(self._toggle_experimental_mode)
         dev_menu.addAction(self._experimental_action)
 
+        live_grant_action = QAction("Live Grant (experimental, in-game)...", self)
+        live_grant_action.triggered.connect(self._live_grant_dialog)
+        dev_menu.addAction(live_grant_action)
+
+        live_discover_action = QAction("Live Grant: Auto-discover offsets...", self)
+        live_discover_action.triggered.connect(self._live_discover_dialog)
+        dev_menu.addAction(live_discover_action)
 
     def _rebuild_view_tab_list(self) -> None:
         if not hasattr(self, '_tabs'):
@@ -32428,6 +32438,147 @@ QCheckBox::indicator {{
         except Exception as e:
             import traceback; traceback.print_exc()
             QMessageBox.critical(self, "PARC Add Item Error", f"Unexpected error:\n{e}")
+
+    def _live_grant_dialog(self) -> None:
+        if _live_grant_mod is None:
+            QMessageBox.critical(self, "Live Grant",
+                "live_grant module failed to load.")
+            return
+        granter = _live_grant_mod.get_granter()
+        if not granter.available:
+            QMessageBox.information(
+                self, "Live Grant — not available",
+                f"{granter.status}\n\n"
+                "Live grant attaches to the running game process and writes an item "
+                "into an empty satchel slot in memory (like Oath of the Grant).\n\n"
+                "To enable it:\n"
+                "1. Run Crimson Desert, load into the world.\n"
+                "2. Or use Dev -> Live Grant: Auto-discover offsets... to scan "
+                "memory automatically (game must be running, in-world).\n"
+                "3. Set \"enabled\": true and restart the editor.\n\n"
+                f"Offsets file: {_live_grant_mod._offsets_path()}\n"
+                "See live_grant.py header for the schema and the Oath v5.9 safe-write rules.",
+            )
+            return
+
+        # Ask for item key
+        from PySide6.QtWidgets import QInputDialog
+        if hasattr(self, "_name_db") and self._name_db is not None:
+            dlg = ItemSearchDialog(self._name_db, title="Live Grant — Item",
+                                  prompt="Search for an item to grant into the live game.",
+                                  parent=self, template_only=False)
+            if dlg.exec() != QDialog.Accepted or dlg.selected_key == 0:
+                return
+            key = dlg.selected_key
+        else:
+            text, ok = QInputDialog.getText(self, "Live Grant", "Enter item key:")
+            if not ok or not text.strip():
+                return
+            try:
+                key = int(text.strip())
+            except ValueError:
+                QMessageBox.warning(self, "Invalid", "Enter a numeric item key.")
+                return
+
+        name = self._name_db.get_name(key) if hasattr(self, "_name_db") else str(key)
+        stack, ok2 = QInputDialog.getInt(self, "Live Grant — Stack", f"How many {name}?",
+                                         1, 1, 99999)
+        if not ok2:
+            return
+        refine, ok3 = QInputDialog.getInt(self, "Live Grant — Refine", "Refinement level (0-10)?",
+                                          0, 0, 10)
+        if not ok3:
+            return
+
+        reply = QMessageBox.question(
+            self, "Live Grant",
+            f"Grant {name} (key={key}) x{stack} (refine {refine}) into the LIVE game?\n\n"
+            f"The game must be running and you must be in the world with a free satchel slot.\n"
+            f"Granted items have no instance record — do NOT discard them in-game.\n\n"
+            "Proceed?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+
+        self._update_status("Live granting into game memory...")
+        QApplication.processEvents()
+        try:
+            msg = granter.grant(key, stack, refine)
+            self._update_status(msg)
+            QMessageBox.information(self, "Live Grant — OK", msg)
+        except Exception as e:
+            import traceback; traceback.print_exc()
+            self._update_status(f"Live grant failed: {e}")
+            QMessageBox.critical(self, "Live Grant — Failed", str(e))
+
+    def _live_discover_dialog(self) -> None:
+        if _live_grant_mod is None:
+            QMessageBox.critical(self, "Live Discover",
+                "live_grant module failed to load.")
+            return
+        granter = _live_grant_mod.get_granter()
+        if not granter.available and granter.offsets.is_configured() is False:
+            # allow discovery even if not configured/enabled
+            pass
+
+        reply = QMessageBox.question(
+            self, "Live Discover",
+            "Auto-discover the satchel slot array in the running game's memory?\n\n"
+            "The game must be running and you must be in the world.\n"
+            "This scans memory for runs of empty slots and may take up to a minute.\n"
+            "No writes are performed during discovery.\n\nProceed?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+
+        self._update_status("Auto-discovering satchel offsets...")
+        QApplication.processEvents()
+        try:
+            res = granter.auto_discover()
+        except Exception as e:
+            import traceback; traceback.print_exc()
+            self._update_status(f"Discovery error: {e}")
+            QMessageBox.critical(self, "Live Discover — Error", str(e))
+            return
+
+        if res is None:
+            self._update_status("Discovery found no candidate.")
+            QMessageBox.warning(self, "Live Discover — No candidate",
+                "No satchel candidate found.\n\n"
+                "Make sure the game is running, you are in the world, and you have "
+                "at least a few empty satchel slots. Then retry.")
+            return
+
+        msg = (
+            f"Discovered candidate:\n"
+            f"  base   = 0x{res['base']:X}\n"
+            f"  stride = 0x{res['stride']:X} ({res['stride']})\n"
+            f"  count  = {res['count']}\n"
+            f"  empty run = {res['empty_run']}\n"
+            f"  confidence = {res['confidence']}\n"
+            f"  non-empty neighbor = {res['has_non_empty_neighbor']}\n\n"
+            "Apply these offsets to the editor (in-memory) now?"
+        )
+        self._update_status(f"Discovered base=0x{res['base']:X} stride={res['stride']} count={res['count']}")
+        apply_reply = QMessageBox.question(self, "Live Discover — Candidate", msg,
+                                          QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if apply_reply != QMessageBox.Yes:
+            return
+        granter.apply_discovery(res, write_file=False)
+        # Also persist to file?
+        save_reply = QMessageBox.question(self, "Live Discover — Save?",
+            "Persist discovered offsets to live_offsets.json so they survive restart?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if save_reply == QMessageBox.Yes:
+            try:
+                _live_grant_mod.save_offsets(granter.offsets)
+                QMessageBox.information(self, "Live Discover", "Offsets saved.")
+            except Exception as e:
+                QMessageBox.warning(self, "Live Discover", f"Could not save: {e}")
+        QMessageBox.information(self, "Live Discover — Done",
+            "Offsets applied. You can now use Live Grant.")
 
     def _parc_add_item_inner(self, preset_key: int = 0, preset_stack: int = 0) -> None:
         if not self._save_data:

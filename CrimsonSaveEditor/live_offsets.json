@@ -1,0 +1,19 @@
+{
+  "enabled": false,
+  "process_name": "CrimsonDesert.exe",
+  "satchel": {
+    "base": null,
+    "slot_count": 0,
+    "slot_stride": 0,
+    "fields": {
+      "item_key": 0,
+      "stack_count": 0,
+      "refine_level": 0,
+      "entry_array_ptr": 96,
+      "entry_count": 104,
+      "entry_capacity": 108
+    },
+    "empty_item_key": 0
+  },
+  "logging": true
+}
